@@ -1,16 +1,16 @@
 # Quick Highlight for Zotero
 
-Highlight PDFs in Zotero with less mouse work.
+A Zotero 10 plugin for faster PDF highlighting. Text selections snap to whole words, and one key turns the selection into a highlight. You don't have to aim for the exact first and last letter, and you don't have to click through the color popup.
 
 - **Snap to whole words.** Dragging over PDF text always selects whole words, so you don't have to land on the exact first and last letters. Shift-click to extend a selection, double-click and triple-click all still work as usual.
 - **One key to highlight.** Select text, then press a key:
 
-| Key | With text selected | With nothing selected |
-|---|---|---|
-| `H` | Highlight in the color shown in the toolbar color picker | Toggle the highlight tool on/off |
-| `Shift+H` | Underline in the toolbar color | Toggle the underline tool on/off |
-| `1`–`8` | Highlight in that color (yellow, red, green, blue, purple, magenta, orange, gray), and make it the toolbar color | Zotero default (recolor the active tool) |
-| `Shift+1`–`8` | Underline in that color | Zotero default |
+| Key           | With text selected                                                                                               | With nothing selected                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `H`           | Highlight in the color shown in the toolbar color picker                                                         | Toggle the highlight tool on/off         |
+| `Shift+H`     | Underline in the toolbar color                                                                                   | Toggle the underline tool on/off         |
+| `1`–`8`       | Highlight in that color (yellow, red, green, blue, purple, magenta, orange, gray), and make it the toolbar color | Zotero default (recolor the active tool) |
+| `Shift+1`–`8` | Underline in that color                                                                                          | Zotero default                           |
 
 The fastest way to work: press `H` once to turn on the highlight tool. Every drag then becomes a word-snapped highlight. Press `H` again to turn it off.
 
@@ -20,11 +20,11 @@ Works in the PDF reader, including split view. EPUBs and web snapshots use a dif
 
 1. Download `quick-highlight-<version>.xpi` from the [latest release](https://github.com/kleinlennart/zotero-quick-highlight/releases/latest). If Firefox tries to install it, right-click the link and choose **Save Link As…** instead.
 2. In Zotero, go to **Tools → Plugins → ⚙ → Install Plugin From File…** and choose the `.xpi`.
-3. Open PDFs that were already open start using it within about a second. You don't need to restart.
+3. PDFs that were already open start using it within about a second. You don't need to restart.
 
 Zotero updates the plugin automatically when a new release comes out.
 
-Requires Zotero 10.
+Requires Zotero 10. It was tested on Zotero 10.0.9 on macOS.
 
 To build it yourself, run `./build.sh`. It writes the `.xpi` and `updates.json` to `dist/`.
 
@@ -32,10 +32,10 @@ To build it yourself, run `./build.sh`. It writes the `.xpi` and `updates.json` 
 
 To change these, use Zotero **Settings → Advanced → Config Editor**:
 
-| Pref | Default | |
-|---|---|---|
-| `extensions.quickhighlight.snapToWords` | `true` | Snap drag selections to whole words |
-| `extensions.quickhighlight.shortcuts` | `true` | Turn on the H / 1–8 keys |
+| Pref                                    | Default |                                     |
+| --------------------------------------- | ------- | ----------------------------------- |
+| `extensions.quickhighlight.snapToWords` | `true`  | Snap drag selections to whole words |
+| `extensions.quickhighlight.shortcuts`   | `true`  | Turn on the H / 1–8 keys            |
 
 ## How it works / caveats
 
@@ -50,7 +50,9 @@ Every internal the plugin relies on is checked for first. If a Zotero update cha
 
 [AGPL-3.0](LICENSE), the same license as Zotero.
 
-## Prior art
+## Prior work
+
+Zotero users have asked for this on the forums, for example in [Keyboard shortcuts for highlighting by color](https://forums.zotero.org/discussion/116962/keyboard-shortcuts-for-highlighting-by-color) and [Pressing highlight/underline shortcut after selecting text](https://forums.zotero.org/discussion/107244/zotero-7-pressing-highlight-underline-shortcut-after-selecting-text). Related plugins:
 
 - [zotero-onekey-annotations](https://github.com/Molaison/zotero-onekey-annotations): Q/W/E/R/T/Y/G/F keys per color.
 - [zotero-color-shortcuts](https://github.com/manu-gibst/zotero-color-shortcuts): Cmd/Ctrl+Shift+1–8.

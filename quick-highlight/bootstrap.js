@@ -42,6 +42,7 @@ const COLORS = [
 ];
 
 let timer = null;
+let active = false;
 let attached = []; // { view, win, listeners: [[type, fn, capture]], origOnKeyDown, wrappedOnKeyDown }
 let setIntervalFn, clearIntervalFn;
 
@@ -58,13 +59,13 @@ function pref(name) {
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-// Hook signatures follow https://www.zotero.org/support/dev/zotero_7_for_developers
 function install() {}
 function uninstall() {}
 
-// eslint-disable-next-line no-unused-vars
-async function startup({ id, version, rootURI }, reason) {
+async function startup({ version }) {
+  active = true;
   await Zotero.initializationPromise;
+  if (!active) return; // disabled while Zotero was still starting
   ({ setInterval: setIntervalFn, clearInterval: clearIntervalFn } =
     ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs"));
   // Readers (tabs, windows, split views) come and go; a cheap periodic scan
@@ -78,6 +79,7 @@ async function startup({ id, version, rootURI }, reason) {
 // stock behavior without a restart (the reader listeners and the _onKeyDown
 // wrapper are not auto-removed the way registerEventListener handlers are).
 function shutdown() {
+  active = false;
   if (timer) {
     clearIntervalFn(timer);
     timer = null;
@@ -95,10 +97,7 @@ function shutdown() {
 
 function scanReaders() {
   try {
-    attached = attached.filter((r) => {
-      if (isDead(r.win) || isDead(r.view)) return false;
-      return true;
-    });
+    attached = attached.filter((r) => !isDead(r.win) && !isDead(r.view));
     for (let reader of Zotero.Reader?._readers || []) {
       let internal = reader._internalReader;
       if (!internal || isDead(internal)) continue;
