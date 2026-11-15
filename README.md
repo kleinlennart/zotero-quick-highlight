@@ -1,0 +1,58 @@
+# Quick Highlight for Zotero
+
+Highlight PDFs in Zotero with less mouse work.
+
+- **Snap to whole words.** Dragging over PDF text always selects whole words, so you don't have to land on the exact first and last letters. Shift-click to extend a selection, double-click and triple-click all still work as usual.
+- **One key to highlight.** Select text, then press a key:
+
+| Key | With text selected | With nothing selected |
+|---|---|---|
+| `H` | Highlight in the color shown in the toolbar color picker | Toggle the highlight tool on/off |
+| `Shift+H` | Underline in the toolbar color | Toggle the underline tool on/off |
+| `1`–`8` | Highlight in that color (yellow, red, green, blue, purple, magenta, orange, gray), and make it the toolbar color | Zotero default (recolor the active tool) |
+| `Shift+1`–`8` | Underline in that color | Zotero default |
+
+The fastest way to work: press `H` once to turn on the highlight tool. Every drag then becomes a word-snapped highlight. Press `H` again to turn it off.
+
+Works in the PDF reader, including split view. EPUBs and web snapshots use a different reader view and aren't supported yet.
+
+## Install
+
+1. Download `quick-highlight-<version>.xpi` from the [latest release](https://github.com/kleinlennart/zotero-quick-highlight/releases/latest). If Firefox tries to install it, right-click the link and choose **Save Link As…** instead.
+2. In Zotero, go to **Tools → Plugins → ⚙ → Install Plugin From File…** and choose the `.xpi`.
+3. Open PDFs that were already open start using it within about a second. You don't need to restart.
+
+Zotero updates the plugin automatically when a new release comes out.
+
+Requires Zotero 10.
+
+To build it yourself, run `./build.sh`. It writes the `.xpi` and `updates.json` to `dist/`.
+
+## Settings
+
+To change these, use Zotero **Settings → Advanced → Config Editor**:
+
+| Pref | Default | |
+|---|---|---|
+| `extensions.quickhighlight.snapToWords` | `true` | Snap drag selections to whole words |
+| `extensions.quickhighlight.shortcuts` | `true` | Turn on the H / 1–8 keys |
+
+## How it works / caveats
+
+Zotero's public plugin API for the reader (`Zotero.Reader.registerEventListener`) only lets plugins add UI. It can't change how selection or keys behave, so this plugin uses private reader internals in two places:
+
+- **Word snapping.** The reader already has a word-wise selection mode, which it uses for double-click-drag. Once a normal drag has moved more than a few pixels, the plugin switches the drag into that mode. A plain click therefore never highlights a word by accident.
+- **Keys.** The plugin wraps the PDF view's key forwarding (`_onKeyDown`), so it sees `H` and the digits before Zotero's own handlers do. In Zotero, plain `H` toggles the hand tool; this plugin takes that key over.
+
+Every internal the plugin relies on is checked for first. If a Zotero update changes one, the plugin does nothing and the reader behaves as stock Zotero. It was written against Zotero 10.0.9. Disabling the plugin removes all of its hooks from open readers.
+
+## License
+
+[AGPL-3.0](LICENSE), the same license as Zotero.
+
+## Prior art
+
+- [zotero-onekey-annotations](https://github.com/Molaison/zotero-onekey-annotations): Q/W/E/R/T/Y/G/F keys per color.
+- [zotero-color-shortcuts](https://github.com/manu-gibst/zotero-color-shortcuts): Cmd/Ctrl+Shift+1–8.
+- [Zotero Vim Plus](https://github.com/ZorroStardust/zotero-vim-plus): keyboard-only selection and annotation.
+- None of these snap mouse selections to whole words.

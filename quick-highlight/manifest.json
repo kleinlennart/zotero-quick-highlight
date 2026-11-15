@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Quick Highlight",
+  "version": "0.1.0",
+  "description": "Snap PDF text selections to whole words and highlight with one key (H = toolbar color, 1-8 = color, Shift = underline).",
+  "author": "kleinlennart",
+  "homepage_url": "https://github.com/kleinlennart/zotero-quick-highlight",
+  "applications": {
+    "zotero": {
+      "id": "quick-highlight@kleinlennart",
+      "update_url": "https://github.com/kleinlennart/zotero-quick-highlight/releases/latest/download/updates.json",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.0.*"
+    }
+  }
+}
