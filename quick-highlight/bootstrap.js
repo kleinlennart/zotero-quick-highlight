@@ -1,13 +1,21 @@
 /* Quick Highlight — Zotero 10 bootstrap plugin.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * 1. Snap-to-words: a normal mouse drag over PDF text selects whole words.
- *    Implementation: once the drag passes a small threshold we switch the
- *    reader's own selection action from 'chars' to 'words' mode — the same
- *    mode Zotero uses for double-click-drag — so the reader's built-in word
- *    logic does the work. Shift-click extension, double- and triple-click
- *    are left untouched.
- * 2. Shortcuts in a PDF:
+ * Works in two kinds of reader view:
+ *   - the PDF view (canvas pages with the reader's own selection model), and
+ *   - the Reading Mode overlay (an HTML "SDT" view on top of the hidden PDF
+ *     view, with native browser selection).
+ *
+ * 1. Snap-to-words: a normal mouse drag over text selects whole words.
+ *    PDF view: once the drag passes a small threshold we switch the reader's
+ *    own selection action from 'chars' to 'words' mode — the same mode
+ *    Zotero uses for double-click-drag — so the reader's built-in word logic
+ *    does the work.
+ *    Reading Mode: on release, the native selection's ends are pushed out to
+ *    word boundaries, before the reader turns the selection into a popup or
+ *    (with the highlight tool active) an annotation.
+ *    Shift-click extension, double- and triple-click are left untouched.
+ * 2. Shortcuts:
  *      with text selected
  *        H        highlight in the toolbar's current color
  *        1–8      highlight in that color (and make it the toolbar color)
@@ -43,7 +51,7 @@ const COLORS = [
 
 let timer = null;
 let active = false;
-let attached = []; // { view, win, listeners: [[type, fn, capture]], origOnKeyDown, wrappedOnKeyDown }
+let attached = []; // { view, win, ops, listeners: [[target, type, fn, capture]], keyHost, keyProp, origKey, wrappedKey }
 let setIntervalFn, clearIntervalFn;
 
 function log(msg) {
@@ -97,14 +105,31 @@ function shutdown() {
 
 function scanReaders() {
   try {
-    attached = attached.filter((r) => !isDead(r.win) && !isDead(r.view));
+    let live = new Set();
     for (let reader of Zotero.Reader?._readers || []) {
       let internal = reader._internalReader;
       if (!internal || isDead(internal)) continue;
-      for (let view of [internal._primaryView, internal._secondaryView]) {
-        if (view && !isDead(view)) maybeAttach(reader, internal, view);
+      // Base views (PDF), plus the Reading Mode overlays, which exist only
+      // while Reading Mode is on in that split.
+      for (let [view, ops] of [
+        [internal._primaryView, PDF_OPS],
+        [internal._secondaryView, PDF_OPS],
+        [internal._primarySDTView, DOM_OPS],
+        [internal._secondarySDTView, DOM_OPS],
+      ]) {
+        if (!view || isDead(view)) continue;
+        live.add(view);
+        maybeAttach(reader, internal, view, ops);
       }
     }
+    // Drop views that were closed, or Reading Mode overlays that were
+    // turned off (their iframe is removed, but the window isn't always a
+    // dead wrapper yet).
+    attached = attached.filter((r) => {
+      if (live.has(r.view) && !isDead(r.win)) return true;
+      detach(r);
+      return false;
+    });
   } catch (e) {
     Zotero.logError(e);
   }
@@ -130,26 +155,138 @@ function isSupportedPdfView(view) {
   );
 }
 
-function maybeAttach(reader, internal, view) {
+function isSupportedDomView(view) {
+  let options = view._options;
+  return (
+    view.initialized &&
+    view._iframeWindow &&
+    view._iframeDocument &&
+    typeof view._getAnnotationFromTextSelection === "function" &&
+    typeof view._finalizeAnnotation === "function" &&
+    typeof view.clearSelection === "function" &&
+    !!options &&
+    typeof options.onAddAnnotation === "function" &&
+    typeof options.onKeyDown === "function"
+  );
+}
+
+// Per-view-kind operations. Both views end up calling the reader's normal
+// annotation-creation path, so annotations are saved exactly as if made with
+// the toolbar tool.
+const PDF_OPS = {
+  name: "PDF",
+  isSupported: isSupportedPdfView,
+  // The view forwards every keydown to view._onKeyDown, which is where
+  // Zotero's own H (hand tool) and digit (tool color) shortcuts run.
+  keyHost: (view) => view,
+  keyProp: "_onKeyDown",
+  attachSnap: attachPdfSnap,
+  hasSelection(view) {
+    let ranges = view._selectionRanges;
+    return !!(ranges && ranges.length && !ranges[0].collapsed);
+  },
+  createFromSelection(view, type, color) {
+    let annotation = view._getAnnotationFromSelectionRanges(view._selectionRanges, type);
+    if (!annotation) return false;
+    annotation.color = color;
+    view._onAddAnnotation(annotation);
+    view.clearSelection(); // also closes the selection popup
+    if (typeof view._render === "function") view._render();
+    return true;
+  },
+};
+
+const DOM_OPS = {
+  name: "Reading Mode",
+  isSupported: isSupportedDomView,
+  // DOM views handle a few keys themselves, then pass the rest to
+  // options.onKeyDown (the reader's keyboard manager, which also maps H to
+  // the hand tool in a PDF).
+  keyHost: (view) => view._options,
+  keyProp: "onKeyDown",
+  attachSnap: attachDomSnap,
+  hasSelection(view) {
+    let sel = view._iframeWindow.getSelection();
+    return !!(sel && sel.rangeCount && !sel.isCollapsed);
+  },
+  createFromSelection(view, type, color) {
+    let annotation = view._getAnnotationFromTextSelection(type, color);
+    if (!annotation || !annotation.text) return false;
+    // In Reading Mode this maps the position back onto the PDF, so the
+    // annotation also shows up in the normal PDF view.
+    view._options.onAddAnnotation(view._finalizeAnnotation(annotation));
+    view.clearSelection(); // selectionchange closes the selection popup
+    return true;
+  },
+};
+
+function maybeAttach(reader, internal, view, ops) {
   if (view[MARK]) return;
-  if (!isSupportedPdfView(view)) return;
+  if (!ops.isSupported(view)) return;
   let win = view._iframeWindow;
   if (!win || isDead(win)) return;
 
-  let record = { view, win, listeners: [], origOnKeyDown: null, wrappedOnKeyDown: null };
-  let drag = null; // state of the current pointer gesture
+  let record = { view, win, ops, listeners: [], keyHost: null, keyProp: null, origKey: null, wrappedKey: null };
+  let add = (target, type, fn) => {
+    target.addEventListener(type, fn, true);
+    record.listeners.push([target, type, fn, true]);
+  };
 
-  // --- snap-to-words -------------------------------------------------------
+  ops.attachSnap(view, win, add);
+
+  // --- shortcuts -----------------------------------------------------------
+  // Wrap the view's key forwarding so we get first pick when there is a
+  // text selection.
+  let host = ops.keyHost(view);
+  let orig = host[ops.keyProp];
+  let handler = (event) => {
+    try {
+      if (handleKey(reader, internal, view, ops, event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return undefined;
+      }
+    } catch (e) {
+      Zotero.logError(e);
+    }
+    return orig.call(host, event);
+  };
+  let scope = reader._iframeWindow; // realm of the internal reader objects
+  let wrapped = Cu.exportFunction(handler, scope);
+  host[ops.keyProp] = wrapped;
+  Object.assign(record, { keyHost: host, keyProp: ops.keyProp, origKey: orig, wrappedKey: wrapped });
+
+  view[MARK] = true;
+  attached.push(record);
+  log(`attached to a ${ops.name} view`);
+}
+
+/** Records where a gesture started; mouse via mousedown (has the click count). */
+function trackDown(event) {
+  if (event.type === "pointerdown" && event.pointerType === "mouse") return null;
+  return {
+    x: event.clientX,
+    y: event.clientY,
+    skip: event.shiftKey || (event.detail || 1) > 1,
+    moved: false,
+    selChanged: false,
+  };
+}
+
+function movedPastThreshold(drag, event) {
+  let dx = event.clientX - drag.x;
+  let dy = event.clientY - drag.y;
+  return dx * dx + dy * dy >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX;
+}
+
+// --- snap-to-words: PDF view ---------------------------------------------
+
+function attachPdfSnap(view, win, add) {
+  let drag = null;
 
   let onDown = (event) => {
-    // mousedown carries event.detail (click count) for mice; pointerdown is
-    // what the reader uses for pen/touch. Record the starting point either way.
-    if (event.type === "pointerdown" && event.pointerType === "mouse") return;
-    drag = {
-      x: event.clientX,
-      y: event.clientY,
-      skip: event.shiftKey || (event.detail || 1) > 1,
-    };
+    let next = trackDown(event);
+    if (next) drag = next;
   };
 
   let onMove = (event) => {
@@ -159,9 +296,7 @@ function maybeAttach(reader, internal, view) {
     let action = view.action;
     if (!action || action.type !== "selectText") return;
     if (action.mode !== "chars") return;
-    let dx = event.clientX - drag.x;
-    let dy = event.clientY - drag.y;
-    if (dx * dx + dy * dy < DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) return;
+    if (!movedPastThreshold(drag, event)) return;
     action.mode = "words";
     action.quickHighlightSnapped = true;
   };
@@ -178,58 +313,111 @@ function maybeAttach(reader, internal, view) {
     }
   };
 
-  let add = (type, fn) => {
-    win.addEventListener(type, fn, true);
-    record.listeners.push([type, fn, true]);
+  add(win, "mousedown", onDown);
+  add(win, "pointerdown", onDown);
+  add(win, "pointermove", onMove);
+  add(win, "pointerup", onUp);
+  add(win, "pointercancel", onUp);
+}
+
+// --- snap-to-words: Reading Mode (native selection) -----------------------
+
+function attachDomSnap(view, win, add) {
+  let doc = view._iframeDocument;
+  let drag = null;
+
+  let onDown = (event) => {
+    let next = trackDown(event);
+    if (next) drag = next;
   };
-  add("mousedown", onDown);
-  add("pointerdown", onDown);
-  add("pointermove", onMove);
-  add("pointerup", onUp);
-  add("pointercancel", onUp);
 
-  // --- shortcuts -----------------------------------------------------------
-  // The view's keydown handler forwards every key to view._onKeyDown, which
-  // is where Zotero's own H (hand tool) and digit (tool color) shortcuts run.
-  // Wrap it so we get first pick when there is a text selection.
+  let onMove = (event) => {
+    if (drag && !drag.moved && movedPastThreshold(drag, event)) drag.moved = true;
+  };
 
-  let orig = view._onKeyDown;
-  let handler = (event) => {
+  // Only snap selections this drag actually made (not e.g. dragging an
+  // existing selection or an annotation).
+  let onSelectionChange = () => {
+    if (drag) drag.selChanged = true;
+  };
+
+  let onUp = (event) => {
+    // Capture phase on the window: runs before the view's pointerup handler
+    // on the document, which opens the selection popup or, with the
+    // highlight tool on, creates the annotation from the selection.
+    let d = drag;
+    drag = null;
+    if (!d || d.skip || !d.moved || !d.selChanged) return;
+    if (event.type !== "pointerup" || !pref(PREF_SNAP)) return;
     try {
-      if (handleKey(reader, internal, view, event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        return undefined;
-      }
+      snapSelectionToWords(win);
     } catch (e) {
       Zotero.logError(e);
     }
-    return orig.call(view, event);
   };
-  let scope = reader._iframeWindow; // realm of the internal reader objects
-  let wrapped = Cu.exportFunction(handler, scope);
-  view._onKeyDown = wrapped;
-  record.origOnKeyDown = orig;
-  record.wrappedOnKeyDown = wrapped;
 
-  view[MARK] = true;
-  attached.push(record);
-  log("attached to a PDF view");
+  add(win, "mousedown", onDown);
+  add(win, "pointerdown", onDown);
+  add(win, "pointermove", onMove);
+  add(win, "pointerup", onUp);
+  add(win, "pointercancel", onUp);
+  add(doc, "selectionchange", onSelectionChange);
+}
+
+let segmenter = null;
+function getSegmenter() {
+  if (segmenter === null) {
+    segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : false;
+  }
+  return segmenter;
+}
+
+/**
+ * If (node, offset) sits inside a word of a text node, returns the offset of
+ * that word's start (atStart) or end; otherwise null.
+ */
+function wordBoundary(node, offset, atStart) {
+  if (!node || node.nodeType !== 3) return null; // Text nodes only
+  let text = node.data;
+  if (offset <= 0 || offset >= text.length) return null;
+  let seg = getSegmenter();
+  if (!seg) return null;
+  let s = seg.segment(text).containing(offset);
+  if (!s || !s.isWordLike) return null;
+  let wordStart = s.index;
+  let wordEnd = s.index + s.segment.length;
+  if (offset <= wordStart || offset >= wordEnd) return null;
+  return atStart ? wordStart : wordEnd;
+}
+
+function snapSelectionToWords(win) {
+  let sel = win.getSelection();
+  if (!sel || sel.rangeCount !== 1 || sel.isCollapsed) return;
+  let range = sel.getRangeAt(0);
+  let startOffset = wordBoundary(range.startContainer, range.startOffset, true);
+  let endOffset = wordBoundary(range.endContainer, range.endOffset, false);
+  if (startOffset === null && endOffset === null) return;
+  let s = [range.startContainer, startOffset ?? range.startOffset];
+  let e = [range.endContainer, endOffset ?? range.endOffset];
+  // Keep the selection's direction, so a later Shift-click extends from
+  // where the drag started.
+  let forward = sel.anchorNode === range.startContainer && sel.anchorOffset === range.startOffset;
+  if (forward) sel.setBaseAndExtent(s[0], s[1], e[0], e[1]);
+  else sel.setBaseAndExtent(e[0], e[1], s[0], s[1]);
 }
 
 function detach(record) {
-  let { view, win } = record;
-  if (!isDead(win)) {
-    for (let [type, fn, capture] of record.listeners) {
-      try {
-        win.removeEventListener(type, fn, capture);
-      } catch (e) {}
-    }
+  let { view } = record;
+  for (let [target, type, fn, capture] of record.listeners) {
+    try {
+      if (!isDead(target)) target.removeEventListener(type, fn, capture);
+    } catch (e) {}
   }
   if (!isDead(view)) {
     try {
-      if (view._onKeyDown === record.wrappedOnKeyDown) {
-        view._onKeyDown = record.origOnKeyDown;
+      let host = record.keyHost;
+      if (host && !isDead(host) && host[record.keyProp] === record.wrappedKey) {
+        host[record.keyProp] = record.origKey;
       }
       delete view[MARK];
     } catch (e) {}
@@ -240,11 +428,6 @@ function detach(record) {
 // Shortcuts
 // ---------------------------------------------------------------------------
 
-function hasTextSelection(view) {
-  let ranges = view._selectionRanges;
-  return !!(ranges && ranges.length && !ranges[0].collapsed);
-}
-
 function isTypingTarget(node) {
   if (!node) return false;
   let name = node.nodeName;
@@ -254,11 +437,11 @@ function isTypingTarget(node) {
 }
 
 /** Returns true if the key was consumed. */
-function handleKey(reader, internal, view, event) {
+function handleKey(reader, internal, view, ops, event) {
   if (!pref(PREF_KEYS)) return false;
   if (event.ctrlKey || event.metaKey || event.altKey) return false;
   if (event.isComposing) return false;
-  if (view._readOnly) return false;
+  if (view._readOnly || (internal._state && internal._state.readOnly)) return false;
   if (isTypingTarget(event.target)) return false;
   if (typeof view._textAnnotationFocused === "function" && view._textAnnotationFocused()) {
     return false;
@@ -270,7 +453,7 @@ function handleKey(reader, internal, view, event) {
   if (!isH && !isDigit) return false;
   let type = event.shiftKey ? "underline" : "highlight";
 
-  if (!hasTextSelection(view)) {
+  if (!ops.hasSelection(view)) {
     // No selection: H / Shift+H toggles the highlight / underline tool.
     // Digits fall through to Zotero (they recolor the active tool).
     if (!isH) return false;
@@ -283,7 +466,7 @@ function handleKey(reader, internal, view, event) {
 
   if (event.repeat) return true; // swallow auto-repeat, don't double-annotate
   let color = isH ? currentToolbarColor(internal) : COLORS[parseInt(code.slice(5)) - 1];
-  if (!createFromSelection(view, type, color)) return false;
+  if (!ops.createFromSelection(view, type, color)) return false;
   if (isDigit) rememberColor(reader, internal, color);
   return true;
 }
@@ -310,14 +493,4 @@ function rememberColor(reader, internal, color) {
   } catch (e) {
     Zotero.logError(e);
   }
-}
-
-function createFromSelection(view, type, color) {
-  let annotation = view._getAnnotationFromSelectionRanges(view._selectionRanges, type);
-  if (!annotation) return false;
-  annotation.color = color;
-  view._onAddAnnotation(annotation);
-  view.clearSelection(); // also closes the selection popup
-  if (typeof view._render === "function") view._render();
-  return true;
 }

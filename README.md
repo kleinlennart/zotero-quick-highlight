@@ -14,7 +14,7 @@ A Zotero 10 plugin for faster PDF highlighting. Text selections snap to whole wo
 
 The fastest way to work: press `H` once to turn on the highlight tool. Every drag then becomes a word-snapped highlight. Press `H` again to turn it off.
 
-Works in the PDF reader, including split view. EPUBs and web snapshots use a different reader view and aren't supported yet.
+Works in the PDF reader, including split view and Reading Mode. EPUBs and web snapshots use a different reader view and aren't supported yet.
 
 ## Install
 
@@ -42,7 +42,8 @@ To change these, use Zotero **Settings → Advanced → Config Editor**:
 Zotero's public plugin API for the reader (`Zotero.Reader.registerEventListener`) only lets plugins add UI. It can't change how selection or keys behave, so this plugin uses private reader internals in two places:
 
 - **Word snapping.** The reader already has a word-wise selection mode, which it uses for double-click-drag. Once a normal drag has moved more than a few pixels, the plugin switches the drag into that mode. A plain click therefore never highlights a word by accident.
-- **Keys.** The plugin wraps the PDF view's key forwarding (`_onKeyDown`), so it sees `H` and the digits before Zotero's own handlers do. In Zotero, plain `H` toggles the hand tool; this plugin takes that key over.
+- **Word snapping in Reading Mode.** Reading Mode shows the PDF as reflowed HTML text with the browser's normal selection, and it has no word mode. When you release a drag, the plugin moves both ends of the selection out to whole words. Zotero then shows the color popup or creates the highlight as usual.
+- **Keys.** The plugin wraps the view's key forwarding (`_onKeyDown` in the PDF view, `onKeyDown` in Reading Mode), so it sees `H` and the digits before Zotero's own handlers do. In Zotero, plain `H` toggles the hand tool; this plugin takes that key over.
 
 Every internal the plugin relies on is checked for first. If a Zotero update changes one, the plugin does nothing and the reader behaves as stock Zotero. It was written against Zotero 10.0.9. Disabling the plugin removes all of its hooks from open readers.
 
